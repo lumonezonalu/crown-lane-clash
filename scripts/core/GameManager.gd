@@ -50,6 +50,8 @@ var _initialized: bool = false
 
 func _ready() -> void:
 	_ensure_initialized()
+	if get_tree() != null:
+		get_tree().set_quit_on_go_back(false)
 	if get_viewport() != null and not get_viewport().size_changed.is_connected(_update_world_layout):
 		get_viewport().size_changed.connect(_update_world_layout)
 	_update_world_layout()
@@ -270,6 +272,40 @@ func toggle_pause() -> void:
 		set_paused(true)
 	elif state == STATE_PAUSED:
 		set_paused(false)
+
+
+func handle_android_back() -> String:
+	match state:
+		STATE_PLAYING:
+			set_paused(true)
+			if sound_synth != null:
+				sound_synth.play_ui_click()
+			return "paused"
+		STATE_PAUSED:
+			set_paused(false)
+			if sound_synth != null:
+				sound_synth.play_ui_click()
+			return "resumed"
+		STATE_GAME_OVER:
+			if sound_synth != null:
+				sound_synth.play_ui_click()
+			return_to_title()
+			return "returned_title"
+		STATE_MENU:
+			if DisplayServer.get_name() != "headless" and get_tree() != null:
+				get_tree().quit()
+			return "quit_requested"
+		_:
+			return ""
+
+
+func _notification(what: int) -> void:
+	match what:
+		NOTIFICATION_WM_GO_BACK_REQUEST:
+			handle_android_back()
+		NOTIFICATION_APPLICATION_PAUSED, NOTIFICATION_APPLICATION_FOCUS_OUT:
+			if state == STATE_PLAYING:
+				set_paused(true)
 
 
 func toggle_mute() -> void:

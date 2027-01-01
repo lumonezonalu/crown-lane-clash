@@ -41,6 +41,7 @@ func _run_all() -> void:
 	await _suite_2_combat_routing_king_spells()
 	await _suite_3_save_and_sound()
 	await _suite_4_full_match_simulations()
+	await _suite_5_android_compliance_and_lifecycle()
 
 	_cleanup_temp_save()
 	SaveManager.save_path = _orig_save_path
@@ -793,6 +794,89 @@ func _suite_4_full_match_simulations() -> void:
 	for _frame: int in range(60):
 		await process_frame
 	_assert(gm.state == GameManager.STATE_PLAYING or gm.state == GameManager.STATE_GAME_OVER, "S4.8 60-frame live headless smoke run on Main.tscn completes with zero errors")
+
+	gm.queue_free()
+	await process_frame
+	await process_frame
+
+
+# ==============================================================================
+# SUITE 5 — Android Export Preset Compliance, Back Button & App Lifecycle
+# ==============================================================================
+func _suite_5_android_compliance_and_lifecycle() -> void:
+	print("\n--- Suite 5: Android Export Preset Compliance, Back Button & Lifecycle ---")
+	SaveManager.save_path = QA_SAVE_PATH
+	_cleanup_temp_save()
+
+	# 5.1 Android export_presets.cfg compliance check
+	var presets_path: String = "res://export_presets.cfg"
+	var presets_text: String = ""
+	if FileAccess.file_exists(presets_path):
+		var pf: FileAccess = FileAccess.open(presets_path, FileAccess.READ)
+		if pf != null:
+			presets_text = pf.get_as_text()
+			pf.close()
+
+	var preset_ok: bool = (
+		presets_text.find('platform="Android"') != -1
+		and presets_text.find('export_path="export/android/CrownLaneClash.apk"') != -1
+		and presets_text.find("permissions/vibrate=true") != -1
+		and presets_text.find("architectures/arm64-v8a=true") != -1
+		and presets_text.find("screen/immersive_mode=true") != -1
+		and presets_text.find('package/unique_name="com.lumonezonalu.crownlaneclash"') != -1
+	)
+	_assert(preset_ok, "S5.1 export_presets.cfg matches Android compliance (platform, APK path, vibrate, arm64-v8a, immersive_mode, package id)")
+
+	# 5.2 project.godot mobile portrait + GL Compatibility + ETC2/ASTC + touch emulation
+	var proj_text: String = ""
+	if FileAccess.file_exists("res://project.godot"):
+		var jf: FileAccess = FileAccess.open("res://project.godot", FileAccess.READ)
+		if jf != null:
+			proj_text = jf.get_as_text()
+			jf.close()
+	var proj_ok: bool = (
+		proj_text.find("window/handheld/orientation=1") != -1
+		and proj_text.find('renderer/rendering_method.mobile="gl_compatibility"') != -1
+		and proj_text.find("textures/vram_compression/import_etc2_astc=true") != -1
+		and proj_text.find("pointing/emulate_touch_from_mouse=true") != -1
+	)
+	_assert(proj_ok, "S5.2 project.godot confirms portrait orientation, GL Compatibility mobile, ETC2/ASTC & touch emulation")
+
+	# 5.3 Android hardware Back button (handle_android_back) across PLAYING -> PAUSED -> PLAYING, GAME_OVER -> TITLE, MENU -> quit_requested
+	var main_packed: PackedScene = load("res://scenes/Main.tscn") as PackedScene
+	var gm: GameManager = main_packed.instantiate() as GameManager
+	root.add_child(gm)
+	await process_frame
+
+	gm.start_match(505)
+	gm.ai_opponent._think_timer = 9999.0
+	var res_pause: String = gm.handle_android_back()
+	var paused_ok: bool = (res_pause == "paused" and gm.state == GameManager.STATE_PAUSED)
+	var res_resume: String = gm.handle_android_back()
+	var resumed_ok: bool = (res_resume == "resumed" and gm.state == GameManager.STATE_PLAYING)
+	_assert(paused_ok and resumed_ok, "S5.3 handle_android_back() toggles PLAYING -> PAUSED -> PLAYING cleanly", "pause=(%s,%s) resume=(%s,%s)" % [res_pause, gm.state, res_resume, gm.state])
+
+	# Trigger GAME_OVER then Back -> returns to TITLE (MENU), then Back on MENU -> quit_requested
+	(gm.red_towers[GameConfig.TOWER_KING] as CrownTower).take_damage(1600.0)
+	var was_gameover: bool = (gm.state == GameManager.STATE_GAME_OVER)
+	var res_title: String = gm.handle_android_back()
+	var returned_title_ok: bool = (res_title == "returned_title" and gm.state == GameManager.STATE_MENU)
+	var res_quit: String = gm.handle_android_back()
+	var quit_ok: bool = (res_quit == "quit_requested" and gm.state == GameManager.STATE_MENU)
+	_assert(was_gameover and returned_title_ok and quit_ok, "S5.4 handle_android_back() transitions GAME_OVER -> TITLE and returns quit_requested on MENU", "title=(%s) quit=(%s)" % [res_title, res_quit])
+
+	# 5.4 Lifecycle notifications: NOTIFICATION_WM_GO_BACK_REQUEST & NOTIFICATION_APPLICATION_PAUSED / FOCUS_OUT
+	gm.start_match(506)
+	gm.ai_opponent._think_timer = 9999.0
+	gm.notification(Node.NOTIFICATION_APPLICATION_PAUSED)
+	var app_paused_ok: bool = (gm.state == GameManager.STATE_PAUSED)
+
+	gm.notification(Node.NOTIFICATION_WM_GO_BACK_REQUEST)
+	var wm_back_resumed_ok: bool = (gm.state == GameManager.STATE_PLAYING)
+
+	gm.notification(Node.NOTIFICATION_APPLICATION_FOCUS_OUT)
+	var focus_out_ok: bool = (gm.state == GameManager.STATE_PAUSED)
+	_assert(app_paused_ok and wm_back_resumed_ok and focus_out_ok, "S5.5 NOTIFICATION_APPLICATION_PAUSED, FOCUS_OUT & WM_GO_BACK_REQUEST auto-pause/resume PLAYING cleanly")
 
 	gm.queue_free()
 	await process_frame
